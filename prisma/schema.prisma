@@ -1,0 +1,223 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum PlatformRole {
+  PLATFORM_ADMIN
+  PLATFORM_SUPPORT
+  MEMBER
+}
+
+enum MembershipRole {
+  ORG_ADMIN
+  SCHEDULER
+  RESOURCE_MANAGER
+  VIEWER
+}
+
+enum BookingStatus {
+  CONFIRMED
+  CANCELED
+  RESCHEDULED
+  COMPLETED
+}
+
+enum WaitlistStatus {
+  ACTIVE
+  PROMOTED
+  EXPIRED
+  CANCELED
+}
+
+enum AvailabilityExceptionKind {
+  BLOCK
+}
+
+model User {
+  id           String       @id @default(cuid())
+  email        String       @unique
+  fullName     String
+  platformRole PlatformRole @default(MEMBER)
+  memberships  Membership[]
+  auditLogs    AuditLog[]   @relation("AuditActor")
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+}
+
+model Organization {
+  id                     String                  @id @default(cuid())
+  name                   String
+  slug                   String                  @unique
+  timezone               String
+  memberships            Membership[]
+  resources              Resource[]
+  availabilityRules      AvailabilityRule[]
+  availabilityExceptions AvailabilityException[]
+  customers              Customer[]
+  bookings               Booking[]
+  waitlistEntries        WaitlistEntry[]
+  auditLogs              AuditLog[]
+  createdAt              DateTime                @default(now())
+  updatedAt              DateTime                @updatedAt
+}
+
+model Membership {
+  id             String         @id @default(cuid())
+  organizationId String
+  userId         String
+  role           MembershipRole
+  organization   Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user           User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdBookings Booking[]     @relation("BookingCreator")
+  createdWaitlistEntries WaitlistEntry[] @relation("WaitlistCreator")
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  @@unique([organizationId, userId])
+  @@index([organizationId, role])
+}
+
+model Resource {
+  id                  String                  @id @default(cuid())
+  organizationId      String
+  name                String
+  slug                String
+  timezone            String
+  capacity            Int                     @default(1)
+  slotIntervalMinutes Int                     @default(30)
+  bookingLeadMinutes  Int                     @default(60)
+  isActive            Boolean                 @default(true)
+  organization        Organization            @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  availabilityRules   AvailabilityRule[]
+  availabilityExceptions AvailabilityException[]
+  bookings            Booking[]
+  waitlistEntries     WaitlistEntry[]
+  createdAt           DateTime                @default(now())
+  updatedAt           DateTime                @updatedAt
+
+  @@unique([organizationId, slug])
+  @@index([organizationId, isActive])
+}
+
+model AvailabilityRule {
+  id             String       @id @default(cuid())
+  organizationId String
+  resourceId     String
+  dayOfWeek      Int
+  startTimeLocal String
+  endTimeLocal   String
+  isEnabled      Boolean      @default(true)
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  resource       Resource     @relation(fields: [resourceId], references: [id], onDelete: Cascade)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@index([organizationId, resourceId, dayOfWeek])
+}
+
+model AvailabilityException {
+  id             String                    @id @default(cuid())
+  organizationId String
+  resourceId     String
+  kind           AvailabilityExceptionKind @default(BLOCK)
+  startsAtUtc    DateTime
+  endsAtUtc      DateTime
+  reason         String?
+  organization   Organization              @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  resource       Resource                  @relation(fields: [resourceId], references: [id], onDelete: Cascade)
+  createdAt      DateTime                  @default(now())
+  updatedAt      DateTime                  @updatedAt
+
+  @@index([organizationId, resourceId, startsAtUtc, endsAtUtc])
+}
+
+model Customer {
+  id             String         @id @default(cuid())
+  organizationId String
+  fullName       String
+  email          String
+  phone          String?
+  timezone       String?
+  organization   Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  bookings       Booking[]
+  waitlistEntries WaitlistEntry[]
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  @@unique([organizationId, email])
+  @@index([organizationId, fullName])
+}
+
+model Booking {
+  id                  String        @id @default(cuid())
+  organizationId      String
+  resourceId          String
+  customerId          String
+  createdByMembershipId String?
+  status              BookingStatus @default(CONFIRMED)
+  startsAtUtc         DateTime
+  endsAtUtc           DateTime
+  timezone            String
+  localStart          String
+  localEnd            String
+  notes               String?
+  cancellationReason  String?
+  rescheduleCount     Int           @default(0)
+  version             Int           @default(1)
+  organization        Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  resource            Resource      @relation(fields: [resourceId], references: [id], onDelete: Cascade)
+  customer            Customer      @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  createdByMembership Membership?   @relation("BookingCreator", fields: [createdByMembershipId], references: [id], onDelete: SetNull)
+  promotedFromWaitlistEntry WaitlistEntry? @relation("PromotedWaitlistEntry")
+  createdAt           DateTime      @default(now())
+  updatedAt           DateTime      @updatedAt
+
+  @@index([organizationId, resourceId, startsAtUtc, endsAtUtc])
+  @@index([organizationId, customerId, startsAtUtc])
+}
+
+model WaitlistEntry {
+  id                    String         @id @default(cuid())
+  organizationId        String
+  resourceId            String
+  customerId            String
+  createdByMembershipId String?
+  status                WaitlistStatus @default(ACTIVE)
+  desiredDate           String
+  desiredStartTimeLocal String
+  desiredEndTimeLocal   String
+  timezone              String
+  durationMinutes       Int
+  notes                 String?
+  promotedBookingId     String?        @unique
+  promotedAt            DateTime?
+  organization          Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  resource              Resource       @relation(fields: [resourceId], references: [id], onDelete: Cascade)
+  customer              Customer       @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  createdByMembership   Membership?    @relation("WaitlistCreator", fields: [createdByMembershipId], references: [id], onDelete: SetNull)
+  promotedBooking       Booking?       @relation("PromotedWaitlistEntry", fields: [promotedBookingId], references: [id], onDelete: SetNull)
+  createdAt             DateTime       @default(now())
+  updatedAt             DateTime       @updatedAt
+
+  @@index([organizationId, resourceId, desiredDate, status])
+}
+
+model AuditLog {
+  id             String       @id @default(cuid())
+  organizationId String
+  actorUserId    String?
+  action         String
+  entityType     String
+  entityId       String
+  metadata       Json?
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  actorUser      User?        @relation("AuditActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+  createdAt      DateTime     @default(now())
+
+  @@index([organizationId, entityType, entityId])
+}
