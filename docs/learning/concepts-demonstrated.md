@@ -54,3 +54,29 @@ Risk if wrong: The released slot could stay empty even though a waitlist entry w
 Where to look: `src/hooks/use-bookings.ts` — `useCreateBooking()`, `useRescheduleBooking()`, and `useCancelBooking()` map UI actions to REST routes.
 Also see: `src/components/booking-console.tsx` for the call sites.
 Risk if wrong: The UI would duplicate fetch logic and cache invalidation would become inconsistent.
+
+## Line Anchors For Each Concept
+
+| Concept | Strongest example | Where it stops short |
+| --- | --- | --- |
+| Service layer | `bookingService.ts:54-67` (`createBooking` is two lines: permission, then delegate) | services also do HTTP-shaped work: they throw `AppError` with status codes, so they are not transport-agnostic |
+| Repository pattern | `bookingRepository.ts:51-69` (`findConflicts`) | `updateSchedule()` and `cancel()` take no `organizationId` (`:102-104`, `:125`) |
+| Zod boundary | `bookingSchemas.ts:14-17` (duration refinement) | `isoLocalDateTimeSchema` uses `Date.parse` (`commonSchemas.ts:19-21`), which accepts strings Luxon later rejects, so some bad input surfaces as 400 `INVALID_LOCAL_TIME` from the service instead of `VALIDATION_ERROR` |
+| Auth session flow | `session.ts:46-69` (HMAC + `timingSafeEqual`) | no server-side expiry; `issuedAt` is never read |
+| RBAC | `permissions.ts:34-45` | `platform:read` is granted but never checked |
+| State transitions | `bookingService.ts:87-89`, `:122-124` | check-then-update without a status predicate in the `UPDATE`, so concurrent transitions both pass |
+| Audit logging | `auditLogRepository.ts:18-30` | written outside any transaction; a crash between the domain write and the audit write loses the audit row |
+| Timezone scheduling | `timezone.ts:18-32`, `availability.ts:36-50` | availability window built in the org zone (`availabilityService.ts:31-35`); waitlist promotion ignores `entry.timezone` |
+| Multi-tenancy | `organizationRepository.ts:38-41` (membership join filtered by slug) | see the scoping table in `docs/architecture/auth-and-permissions.md` |
+| Synchronous follow-up | `bookingService.ts:139` | no transaction; failure after cancel leaves a canceled booking and no promotion |
+| React Query boundary | `use-bookings.ts:56-60` (invalidates bookings, availability, waitlist after create) | `apiFetch()` calls `response.json()` unconditionally (`src/lib/http/client.ts:20`), so a non-JSON error page (for example a platform 502) throws a parse error instead of a readable message |
+
+## Concept Check Questions
+
+Answer each from the code, then check yourself against the cited lines.
+
+1. Why does `withAuth()` return the database session rather than the cookie payload? **Check:** `withAuth.ts:25-26` and `sessionService.ts:28`.
+2. Which booking statuses count as busy for conflicts and for availability? **Check:** only `CONFIRMED` (`bookingRepository.ts:62`, `resourceRepository.ts:77`).
+3. Why can a 10:00-11:00 booking sit next to an 11:00-12:00 booking? **Check:** strict `lt`/`gt` in `bookingRepository.ts:63-64`.
+4. What decides which waitlist entry wins? **Check:** `orderBy: { createdAt: "asc" }` (`waitlistRepository.ts:66`) plus `Array.find` (`bookingService.ts:318`), so first-come-first-served among matching entries.
+5. Where does a slot's local display time come from? **Check:** `availability.ts:89-90`, `cursor.setZone(timezone)` with the resource zone.
